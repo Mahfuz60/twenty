@@ -1,6 +1,9 @@
 import { type LanguageModelV4 } from '@ai-sdk/provider';
 
-import { AI_SDK_GROQ } from 'src/engine/metadata-modules/ai/ai-models/constants/ai-sdk-package.constant';
+import {
+  AI_SDK_GROQ,
+  AI_SDK_OPENAI_COMPATIBLE,
+} from 'src/engine/metadata-modules/ai/ai-models/constants/ai-sdk-package.constant';
 import { SdkProviderFactoryService } from 'src/engine/metadata-modules/ai/ai-models/services/sdk-provider-factory.service';
 
 describe('SdkProviderFactoryService', () => {
@@ -68,5 +71,49 @@ describe('SdkProviderFactoryService', () => {
     expect(url).toBe('https://api.groq.com/openai/v1/chat/completions');
     expect(assistantMessage).not.toHaveProperty('reasoning_content');
     expect(assistantMessage.reasoning).toBe('I should look it up');
+  });
+
+  it('should include stream_options.include_usage for openai-compatible providers', async () => {
+    const stream = new ReadableStream({
+      start(controller) {
+        controller.enqueue(
+          new TextEncoder().encode(
+            'data: {"id":"chatcmpl-1","object":"chat.completion.chunk","created":0,"model":"qwen3.5:4b","choices":[{"index":0,"delta":{"content":"Hi"},"finish_reason":"stop"}],"usage":{"prompt_tokens":18,"completion_tokens":4,"total_tokens":22}}\n\ndata: [DONE]\n\n',
+          ),
+        );
+        controller.close();
+      },
+    });
+
+    const fetchSpy = jest.spyOn(globalThis, 'fetch').mockResolvedValue(
+      new Response(stream, {
+        status: 200,
+        headers: { 'content-type': 'text/event-stream' },
+      }),
+    );
+
+    try {
+      const model = new SdkProviderFactoryService()
+        .createProvider('ollama', {
+          npm: AI_SDK_OPENAI_COMPATIBLE,
+          name: 'ollama',
+          baseUrl: 'http://localhost:11434/v1',
+        })
+        .createModel?.('qwen3.5:4b') as LanguageModelV4;
+
+      await model.doStream({
+        prompt: [
+          { role: 'user', content: [{ type: 'text', text: 'Say hello' }] },
+        ],
+      });
+
+      const [url, init] = fetchSpy.mock.calls[0];
+      const body = JSON.parse(init?.body as string);
+
+      expect(url).toBe('http://localhost:11434/v1/chat/completions');
+      expect(body.stream_options).toEqual({ include_usage: true });
+    } finally {
+      fetchSpy.mockRestore();
+    }
   });
 });
